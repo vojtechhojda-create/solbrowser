@@ -1,16 +1,3 @@
-# Sol - Windows build in GitHub Actions (manual run only).
-#
-# Place at .github/workflows/sol-build.yml in vojtechhojda-create/sol-browser
-# and put the three patches into sol-patches/ on the default branch.
-# Run: Actions -> "Sol Windows build" -> Run workflow.
-#
-# The workflow does NOT need the huge fork history: it fetches the pinned ESR
-# tag from upstream (shallow) and applies the Sol patches on top.
-#
-# Limits to know: GitHub-hosted runners stop a job after 6 h. A full Firefox
-# build on the 4-core Windows runner is expected to take roughly 3-5 h, so the
-# first run may time out. UNTESTED: written without being able to run it; the
-# MozillaBuild shell step is the most likely place to need a fix.
 name: Sol Windows build
 
 on:
@@ -29,8 +16,9 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 355
     env:
-      SRC: C:\s            # short path: Firefox hits Windows path-length limits
+      SRC: C:\s
       MOZILLABUILD: C:\mozilla-build
+
     steps:
       - name: Check out Sol patches only
         uses: actions/checkout@v4
@@ -47,7 +35,7 @@ jobs:
           Start-Process -FilePath .\mb.exe -ArgumentList "/S" -Wait
           if (-not (Test-Path C:\mozilla-build\start-shell.bat)) { throw "MozillaBuild did not install" }
 
-            - name: Fetch Firefox source (shallow)
+      - name: Fetch Firefox source (shallow)
         shell: pwsh
         run: |
           git config --global core.longpaths true
@@ -75,7 +63,7 @@ jobs:
           Get-ChildItem "$env:GITHUB_WORKSPACE\sol-patches\*.patch" |
             Where-Object { $_.Name -notlike "0000-*" } |
             Sort-Object Name |
-            For-Each-Object {
+            ForEach-Object {
               Write-Host "Applying $($_.Name)"
               git -C $env:SRC am --3way $_.FullName
               if ($LASTEXITCODE -ne 0) { throw "Patch failed: $($_.Name)" }
@@ -93,7 +81,6 @@ jobs:
           [IO.File]::WriteAllText("$env:SRC\ci-build.sh", $script.Replace("`r`n","`n"))
           Get-Content "$env:SRC\mozconfig"
 
-      # Runs inside the MozillaBuild MSYS2 environment (same as start-shell.bat).
       - name: Bootstrap, configure, build, package
         shell: cmd
         run: |
