@@ -18,6 +18,7 @@ jobs:
     env:
       SRC: C:\s
       MOZILLABUILD: C:\mozilla-build
+      CARGO_BUILD_JOBS: "1"
 
     steps:
       - name: Check out Sol patches only
@@ -75,7 +76,8 @@ jobs:
           $branding = if ("${{ inputs.apply_sol_patches }}" -eq "true") { "ac_add_options --with-branding=browser/branding/sol`n" } else { "" }
           $mozconfig = "ac_add_options --enable-application=browser`n" + $branding +
             "ac_add_options --enable-optimize`nac_add_options --disable-debug`nac_add_options --disable-tests`n" +
-            "mk_add_options MOZ_OBJDIR=@TOPSRCDIR@/obj-sol-opt`n"
+            "mk_add_options MOZ_OBJDIR=@TOPSRCDIR@/obj-sol-opt`n" +
+            "mk_add_options MOZ_MAKE_FLAGS=-j2`n"
           [IO.File]::WriteAllText("$env:SRC\mozconfig", $mozconfig.Replace("`r`n","`n"))
           $script = "set -ex`ncd /c/s`n./mach --no-interactive bootstrap --application-choice=browser`n./mach configure`n./mach build`n./mach package`n"
           [IO.File]::WriteAllText("$env:SRC\ci-build.sh", $script.Replace("`r`n","`n"))
