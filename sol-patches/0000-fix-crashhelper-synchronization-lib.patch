@@ -1,0 +1,20 @@
+diff --git a/toolkit/crashreporter/crash_helper/moz.build b/toolkit/crashreporter/crash_helper/moz.build
+--- a/toolkit/crashreporter/crash_helper/moz.build
++++ b/toolkit/crashreporter/crash_helper/moz.build
+@@ -24,11 +24,15 @@
+         OS_LIBS += [
+             "-framework Foundation",
+         ]
+     elif CONFIG["OS_ARCH"] == "WINNT":
++        # Rust std >= 1.78 imports WaitOnAddress/WakeByAddress* from
++        # synchronization.lib (same fix as toolkit/crashreporter/mozwer).
++        if CONFIG["RUSTC_VERSION"] and CONFIG["RUSTC_VERSION"] >= "1.78.0":
++            OS_LIBS += ["synchronization"]
+         OS_LIBS += [
+             "advapi32",
+             "bcrypt",
+             "dbghelp",
+             "ntdll",
+             "userenv",
+             "ws2_32",
+         ]
