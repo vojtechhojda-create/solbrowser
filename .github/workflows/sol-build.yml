@@ -47,7 +47,7 @@ jobs:
           Start-Process -FilePath .\mb.exe -ArgumentList "/S" -Wait
           if (-not (Test-Path C:\mozilla-build\start-shell.bat)) { throw "MozillaBuild did not install" }
 
-      - name: Fetch Firefox source (shallow)
+            - name: Fetch Firefox source (shallow)
         shell: pwsh
         run: |
           git config --global core.longpaths true
@@ -55,17 +55,31 @@ jobs:
           git clone --depth 1 --branch "${{ inputs.upstream_tag }}" https://github.com/mozilla-firefox/firefox.git $env:SRC
           git -C $env:SRC rev-parse HEAD
 
+      - name: Apply crashhelper synchronization fix (0000)
+        shell: pwsh
+        run: |
+          git -C $env:SRC config user.name "Sol CI"
+          git -C $env:SRC config user.email "ci@localhost"
+          $patch = "$env:GITHUB_WORKSPACE\sol-patches\0000-fix-crashhelper-synchronization-lib.patch"
+          if (-not (Test-Path $patch)) { throw "Missing patch: $patch" }
+          git -C $env:SRC apply --check --ignore-whitespace -C1 $patch
+          git -C $env:SRC apply --ignore-whitespace -C1 $patch
+          Select-String -Path "$env:SRC\toolkit\crashreporter\crash_helper\moz.build" -Pattern "synchronization"
+
       - name: Apply Sol patches
         if: ${{ inputs.apply_sol_patches }}
         shell: pwsh
         run: |
           git -C $env:SRC config user.name "Sol CI"
           git -C $env:SRC config user.email "ci@localhost"
-          Get-ChildItem "$env:GITHUB_WORKSPACE\sol-patches\*.patch" | Sort-Object Name | ForEach-Object {
-            Write-Host "Applying $($_.Name)"
-            git -C $env:SRC am --3way $_.FullName
-            if ($LASTEXITCODE -ne 0) { throw "Patch failed: $($_.Name)" }
-          }
+          Get-ChildItem "$env:GITHUB_WORKSPACE\sol-patches\*.patch" |
+            Where-Object { $_.Name -notlike "0000-*" } |
+            Sort-Object Name |
+            For-Each-Object {
+              Write-Host "Applying $($_.Name)"
+              git -C $env:SRC am --3way $_.FullName
+              if ($LASTEXITCODE -ne 0) { throw "Patch failed: $($_.Name)" }
+            }
 
       - name: Write mozconfig and build script
         shell: pwsh
