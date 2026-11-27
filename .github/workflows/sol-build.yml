@@ -1,0 +1,96 @@
+# Sol - Windows build in GitHub Actions (manual run only).
+#
+# Place at .github/workflows/sol-build.yml in vojtechhojda-create/sol-browser
+# and put the three patches into sol-patches/ on the default branch.
+# Run: Actions -> "Sol Windows build" -> Run workflow.
+#
+# The workflow does NOT need the huge fork history: it fetches the pinned ESR
+# tag from upstream (shallow) and applies the Sol patches on top.
+#
+# Limits to know: GitHub-hosted runners stop a job after 6 h. A full Firefox
+# build on the 4-core Windows runner is expected to take roughly 3-5 h, so the
+# first run may time out. UNTESTED: written without being able to run it; the
+# MozillaBuild shell step is the most likely place to need a fix.
+name: Sol Windows build
+
+on:
+  workflow_dispatch:
+    inputs:
+      apply_sol_patches:
+        description: "Apply Sol patches (false = build unmodified ESR first)"
+        type: boolean
+        default: false
+      upstream_tag:
+        description: "Upstream Firefox tag"
+        default: "FIREFOX_153_8_0esr_RELEASE"
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 355
+    env:
+      SRC: C:\s            # short path: Firefox hits Windows path-length limits
+      MOZILLABUILD: C:\mozilla-build
+    steps:
+      - name: Check out Sol patches only
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: sol-patches
+          sparse-checkout-cone-mode: false
+          fetch-depth: 1
+
+      - name: Install MozillaBuild
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          Invoke-WebRequest -Uri "https://ftp.mozilla.org/pub/mozilla/libraries/win32/MozillaBuildSetup-Latest.exe" -OutFile mb.exe
+          Start-Process -FilePath .\mb.exe -ArgumentList "/S" -Wait
+          if (-not (Test-Path C:\mozilla-build\start-shell.bat)) { throw "MozillaBuild did not install" }
+
+      - name: Fetch Firefox source (shallow)
+        shell: pwsh
+        run: |
+          git config --global core.longpaths true
+          git config --global core.autocrlf false
+          git clone --depth 1 --branch "${{ inputs.upstream_tag }}" https://github.com/mozilla-firefox/firefox.git $env:SRC
+          git -C $env:SRC rev-parse HEAD
+
+      - name: Apply Sol patches
+        if: ${{ inputs.apply_sol_patches }}
+        shell: pwsh
+        run: |
+          git -C $env:SRC config user.name "Sol CI"
+          git -C $env:SRC config user.email "ci@localhost"
+          Get-ChildItem "$env:GITHUB_WORKSPACE\sol-patches\*.patch" | Sort-Object Name | ForEach-Object {
+            Write-Host "Applying $($_.Name)"
+            git -C $env:SRC am --3way $_.FullName
+            if ($LASTEXITCODE -ne 0) { throw "Patch failed: $($_.Name)" }
+          }
+
+      - name: Write mozconfig and build script
+        shell: pwsh
+        run: |
+          $branding = if ("${{ inputs.apply_sol_patches }}" -eq "true") { "ac_add_options --with-branding=browser/branding/sol`n" } else { "" }
+          $mozconfig = "ac_add_options --enable-application=browser`n" + $branding +
+            "ac_add_options --enable-optimize`nac_add_options --disable-debug`nac_add_options --disable-tests`n" +
+            "mk_add_options MOZ_OBJDIR=@TOPSRCDIR@/obj-sol-opt`n"
+          [IO.File]::WriteAllText("$env:SRC\mozconfig", $mozconfig.Replace("`r`n","`n"))
+          $script = "set -ex`ncd /c/s`n./mach --no-interactive bootstrap --application-choice=browser`n./mach configure`n./mach build`n./mach package`n"
+          [IO.File]::WriteAllText("$env:SRC\ci-build.sh", $script.Replace("`r`n","`n"))
+          Get-Content "$env:SRC\mozconfig"
+
+      # Runs inside the MozillaBuild MSYS2 environment (same as start-shell.bat).
+      - name: Bootstrap, configure, build, package
+        shell: cmd
+        run: |
+          set MSYSTEM=MINGW64
+          set MSYS2_PATH_TYPE=inherit
+          C:\mozilla-build\msys2\usr\bin\bash.exe -l /c/s/ci-build.sh
+
+      - name: Upload package
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sol-windows-package
+          path: C:\s\obj-sol-opt\dist\*.zip
+          if-no-files-found: warn
