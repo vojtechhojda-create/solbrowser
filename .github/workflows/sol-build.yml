@@ -10,6 +10,10 @@ on:
       upstream_tag:
         description: "Upstream Firefox tag"
         default: "FIREFOX_153_8_0esr_RELEASE"
+      rust_version:
+        description: "Pin Rust toolchain after bootstrap (empty = keep what bootstrap installs)"
+        type: string
+        default: "1.99.1"
 
 jobs:
   build:
@@ -44,16 +48,45 @@ jobs:
           git clone --depth 1 --branch "${{ inputs.upstream_tag }}" https://github.com/mozilla-firefox/firefox.git $env:SRC
           git -C $env:SRC rev-parse HEAD
 
-      - name: Apply crashhelper synchronization fix (0000)
-        shell: pwsh
+      - name: Apply Sol build fix 0000 (synchronization.lib + Rust 1.100 version compare)
+        shell: bash
+        working-directory: C:\s
         run: |
-          git -C $env:SRC config user.name "Sol CI"
-          git -C $env:SRC config user.email "ci@localhost"
-          $patch = "$env:GITHUB_WORKSPACE\sol-patches\0000-fix-crashhelper-synchronization-lib.patch"
-          if (-not (Test-Path $patch)) { throw "Missing patch: $patch" }
-          git -C $env:SRC apply --check --ignore-whitespace -C1 $patch
-          git -C $env:SRC apply --ignore-whitespace -C1 $patch
-          Select-String -Path "$env:SRC\toolkit\crashreporter\crash_helper\moz.build" -Pattern "synchronization"
+          set -euo pipefail
+          WS="$(cygpath -u "$GITHUB_WORKSPACE")"
+          PATCH="$WS/sol-patches/0000-fix-crashhelper-synchronization-lib.patch"
+          TARGET="toolkit/crashreporter/crash_helper/moz.build"
+          [ -f "$PATCH" ] || { echo "Missing patch: $PATCH"; exit 1; }
+
+          git config user.name "Sol CI"
+          git config user.email "ci@localhost"
+
+          # 1) crashhelper.exe: add synchronization.lib
+          if grep -q '"synchronization"' "$TARGET"; then
+            echo "0000: synchronization already in crash_helper, skipping patch"
+          else
+            git apply --check --ignore-whitespace -C1 "$PATCH"
+            git apply --ignore-whitespace -C1 "$PATCH"
+          fi
+          grep -q '"synchronization"' "$TARGET"
+
+          # 2) Rust >= 1.100: string compare "1.100.0" >= "1.78.0" is False, so
+          #    synchronization.lib is silently skipped. Make the condition always true.
+          FILES=$(grep -rlF --include=moz.build 'CONFIG["RUSTC_VERSION"] >= "1.78.0"' toolkit security js || true)
+          for f in $FILES; do
+            sed -i 's/CONFIG\["RUSTC_VERSION"\] >= "1\.78\.0"/True/' "$f"
+            echo "0000: fixed version compare in $f"
+          done
+          if grep -rqF --include=moz.build 'CONFIG["RUSTC_VERSION"] >= "1.78.0"' toolkit security js; then
+            echo "ERROR: broken version compare still present"; exit 1
+          fi
+
+          # Commit so that 'git am' for 0001-0005 starts from a clean tree
+          git add -u
+          git commit -q -m "Sol 0000: link synchronization.lib (build fix)"
+
+          echo "--- result"
+          grep -n -B2 -A4 'synchronization' "$TARGET"
 
       - name: Apply Sol patches
         if: ${{ inputs.apply_sol_patches }}
@@ -79,12 +112,28 @@ jobs:
             "mk_add_options MOZ_OBJDIR=@TOPSRCDIR@/obj-sol-opt`n" +
             "mk_add_options MOZ_MAKE_FLAGS=-j2`n"
           [IO.File]::WriteAllText("$env:SRC\mozconfig", $mozconfig.Replace("`r`n","`n"))
-          $script = "set -ex`ncd /c/s`n./mach --no-interactive bootstrap --application-choice=browser`n./mach configure`n./mach build`n./mach package`n"
+          $script = @'
+          set -ex
+          cd /c/s
+          ./mach --no-interactive bootstrap --application-choice=browser
+          export PATH="$(cygpath -u "$USERPROFILE")/.cargo/bin:$PATH"
+          if [ -n "${RUST_PIN:-}" ]; then
+            rustup toolchain install "$RUST_PIN" --profile minimal --target x86_64-pc-windows-msvc
+            rustup default "$RUST_PIN"
+          fi
+          rustc --version
+          cargo --version
+          ./mach configure
+          ./mach build
+          ./mach package
+          '@
           [IO.File]::WriteAllText("$env:SRC\ci-build.sh", $script.Replace("`r`n","`n"))
           Get-Content "$env:SRC\mozconfig"
 
       - name: Bootstrap, configure, build, package
         shell: cmd
+        env:
+          RUST_PIN: ${{ inputs.rust_version }}
         run: |
           set MSYSTEM=MINGW64
           set MSYS2_PATH_TYPE=inherit
